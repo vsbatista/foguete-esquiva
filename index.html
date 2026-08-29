@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<!-- Isso faz o jogo ocupar a tela do celular direitinho e impede o zoom acidental -->
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Foguete Esquiva</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #05061a;
+    /* touch-action: none impede a tela de rolar quando você arrasta o dedo */
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+
+  #tela { display: block; width: 100%; height: 100%; }
+
+  /* ---- Telas de texto que aparecem em cima do jogo ---- */
+  .painel {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    text-align: center;
+    padding: 24px;
+    color: #fff;
+    background: rgba(5, 6, 26, 0.82);
+    backdrop-filter: blur(4px);
+  }
+
+  .painel.escondido { display: none; }
+
+  .painel h1 {
+    font-size: clamp(28px, 9vw, 52px);
+    letter-spacing: 1px;
+    text-shadow: 0 0 18px #4de3ff, 0 0 40px #4de3ff55;
+  }
+
+  .painel h2 { font-size: clamp(24px, 8vw, 44px); color: #ff6b6b; text-shadow: 0 0 18px #ff6b6b88; }
+  .painel p  { font-size: clamp(14px, 4.2vw, 18px); line-height: 1.6; opacity: 0.85; max-width: 340px; }
+  .painel .grande { font-size: clamp(20px, 6vw, 28px); opacity: 1; font-weight: 700; }
+
+  .botao {
+    margin-top: 6px;
+    padding: 16px 42px;
+    font-size: clamp(17px, 5vw, 21px);
+    font-weight: 700;
+    color: #05061a;
+    background: linear-gradient(180deg, #7df0ff, #35c8e8);
+    border: none;
+    border-radius: 999px;
+    box-shadow: 0 6px 0 #1b7f96, 0 10px 30px #4de3ff55;
+    cursor: pointer;
+  }
+  .botao:active { transform: translateY(4px); box-shadow: 0 2px 0 #1b7f96; }
+
+  /* ---- Marcador de pontos no topo ---- */
+  #hud {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    display: flex;
+    justify-content: space-between;
+    padding: max(14px, env(safe-area-inset-top)) 18px 0;
+    color: #fff;
+    font-size: 16px;
+    font-weight: 700;
+    text-shadow: 0 2px 8px #000;
+    pointer-events: none;
+  }
+  #hud .rotulo { font-size: 11px; font-weight: 500; opacity: 0.6; display: block; }
+  #vidas { color: #ff8fa3; }
+</style>
+</head>
+<body>
+
+<canvas id="tela"></canvas>
+
+<div id="hud">
+  <div><span class="rotulo">PONTOS</span><span id="pontos">0</span></div>
+  <div><span class="rotulo">RECORDE</span><span id="recorde">0</span></div>
+  <div><span class="rotulo">VIDAS</span><span id="vidas">♥♥♥</span></div>
+</div>
+
+<div class="painel" id="telaInicio">
+  <h1>🚀 FOGUETE ESQUIVA</h1>
+  <p>Arraste o dedo para mover o foguete.<br>
+     Desvie dos <strong>asteroides</strong> 🪨 e pegue as <strong>estrelas</strong> ⭐ para fazer pontos.</p>
+  <button class="botao" id="botaoJogar">JOGAR</button>
+</div>
+
+<div class="painel escondido" id="telaFim">
+  <h2>FIM DE JOGO</h2>
+  <p class="grande" id="pontuacaoFinal">0 pontos</p>
+  <p id="mensagemFinal"></p>
+  <button class="botao" id="botaoReiniciar">JOGAR DE NOVO</button>
+</div>
+
+<script>
+// =====================================================================
+//  FOGUETE ESQUIVA
+//  Um jogo feito com HTML + Canvas. Tudo em um arquivo só!
+// =====================================================================
+
+const tela = document.getElementById('tela');
+const ctx  = tela.getContext('2d');
+
+// Largura e altura do jogo em "pixels de desenho"
+let L = 0, A = 0;
+
+// ---------------------------------------------------------------------
+// 1. AJUSTAR O TAMANHO DA TELA
+//    Celulares têm telas de alta resolução, então multiplicamos pelo
+//    devicePixelRatio para o desenho não sair borrado.
+// ---------------------------------------------------------------------
+function ajustarTela() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  L = window.innerWidth;
+  A = window.innerHeight;
+  tela.width  = Math.floor(L * dpr);
+  tela.height = Math.floor(A * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+ajustarTela();
+window.addEventListener('resize', ajustarTela);
+
+// ---------------------------------------------------------------------
+// 2. ESTADO DO JOGO
+// ---------------------------------------------------------------------
+const ESPERANDO = 'esperando', JOGANDO = 'jogando', ACABOU = 'acabou';
+let estado = ESPERANDO;
+
+let foguete, asteroides, estrelas, particulas, fundoEstrelas;
+let pontos, vidas, tempo, invencivelAte;
+let recorde = Number(localStorage.getItem('recordeFoguete') || 0);
+
+// Onde o dedo está. Se for null, o foguete fica parado no lugar.
+let alvoX = null, alvoY = null;
+
+function numeroAleatorio(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+// ---------------------------------------------------------------------
+// 3. CRIAR / RESETAR TUDO
+// ---------------------------------------------------------------------
+function iniciarJogo() {
+  foguete = {
+    x: L / 2,
+    y: A - 130,
+    raio: 18,
+    inclinacao: 0   // usada só para o foguete "tombar" quando se move
+  };
+
+  asteroides    = [];
+  estrelas      = [];
+  particulas    = [];
+  fundoEstrelas = [];
+
+  // Estrelinhas do fundo, para dar sensação de velocidade
+  for (let i = 0; i < 70; i++) {
+    fundoEstrelas.push({
+      x: Math.random() * L,
+      y: Math.random() * A,
+      r: numeroAleatorio(0.4, 1.6),
+      v: numeroAleatorio(20, 90)
+    });
+  }
+
+  pontos = 0;
+  vidas = 3;
+  tempo = 0;
+
+  // Uns segundinhos de proteção no começo, para dar tempo de se preparar.
+  // Enquanto isso o foguete fica piscando e não toma dano.
+  invencivelAte = 2;
+
+  // IMPORTANTE reiniciar estes dois aqui também, senão ao "jogar de novo"
+  // eles continuariam com o valor da partida anterior.
+  proximoAsteroide = 1.2;   // o primeiro asteroide demora um pouco mais
+  proximaEstrela = 0.8;
+
+  alvoX = foguete.x;
+  alvoY = foguete.y;
+
+  estado = JOGANDO;
+  atualizarHud();
+}
+
+// ---------------------------------------------------------------------
+// 4. PARTÍCULAS (a "explosãozinha" e os brilhos)
+// ---------------------------------------------------------------------
+function criarParticulas(x, y, cor, quantidade, forca = 220) {
+  for (let i = 0; i < quantidade; i++) {
+    const angulo = Math.random() * Math.PI * 2;
+    const velocidade = numeroAleatorio(forca * 0.25, forca);
+    particulas.push({
+      x, y,
+      vx: Math.cos(angulo) * velocidade,
+      vy: Math.sin(angulo) * velocidade,
+      vida: 1,
+      decaimento: numeroAleatorio(1.4, 2.8),
+      raio: numeroAleatorio(1.5, 4),
+      cor
+    });
+  }
+}
+
+// ---------------------------------------------------------------------
+// 5. NASCIMENTO DOS OBSTÁCULOS
+//    A dificuldade sobe conforme o tempo passa.
+// ---------------------------------------------------------------------
+let proximoAsteroide = 0, proximaEstrela = 0;
+
+function nivelDificuldade() {
+  // Vai de 0 até ~1 nos primeiros 90 segundos e depois continua devagar
+  return Math.min(tempo / 90, 1.6);
+}
+
+function nascerCoisas(dt) {
+  const d = nivelDificuldade();
+
+  proximoAsteroide -= dt;
+  if (proximoAsteroide <= 0) {
+    // Quanto maior a dificuldade, menor o intervalo entre asteroides
+    proximoAsteroide = numeroAleatorio(0.75, 1.35) / (1 + d * 1.7);
+
+    const raio = numeroAleatorio(14, 34);
+    asteroides.push({
+      x: numeroAleatorio(raio, L - raio),
+      y: -raio - 10,
+      raio,
+      vy: numeroAleatorio(130, 210) * (1 + d * 0.55),
+      vx: numeroAleatorio(-40, 40),
+      giro: numeroAleatorio(-2, 2),
+      angulo: Math.random() * Math.PI * 2,
+      // Formato irregular: guardamos "dentes" para desenhar a pedra
+      dentes: Array.from({ length: 9 }, () => numeroAleatorio(0.75, 1.15))
+    });
+  }
+
+  proximaEstrela -= dt;
+  if (proximaEstrela <= 0) {
+    proximaEstrela = numeroAleatorio(1.1, 2.4);
+    estrelas.push({
+      x: numeroAleatorio(24, L - 24),
+      y: -24,
+      raio: 13,
+      vy: numeroAleatorio(110, 165),
+      angulo: 0,
+      pulso: Math.random() * Math.PI * 2
+    });
+  }
+}
+
+// ---------------------------------------------------------------------
+// 6. ATUALIZAR O JOGO (roda ~60 vezes por segundo)
+//    dt = quantos segundos passaram desde o último quadro
+// ---------------------------------------------------------------------
+function atualizar(dt) {
+  // O fundo se move sempre, até nas telas de início e fim
+  for (const e of fundoEstrelas) {
+    e.y += e.v * dt;
+    if (e.y > A) { e.y = -2; e.x = Math.random() * L; }
+  }
+
+  // Partículas somem devagar
+  for (let i = particulas.length - 1; i >= 0; i--) {
+    const p = particulas[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= 0.94;
+    p.vy *= 0.94;
+    p.vida -= p.decaimento * dt;
+    if (p.vida <= 0) particulas.splice(i, 1);
+  }
+
+  if (estado !== JOGANDO) return;
+
+  tempo += dt;
+  pontos += dt * 6;   // ganha ponto só por sobreviver
+
+  // ---- Mover o foguete suavemente na direção do dedo ----
+  if (alvoX !== null) {
+    foguete.x += (alvoX - foguete.x) * Math.min(1, dt * 12);
+    foguete.y += (alvoY - foguete.y) * Math.min(1, dt * 10);
+    foguete.inclinacao = (alvoX - foguete.x) * 0.02;
+  }
+  // Não deixar o foguete sair da tela
+  foguete.x = Math.max(foguete.raio, Math.min(L - foguete.raio, foguete.x));
+  foguete.y = Math.max(70, Math.min(A - 40, foguete.y));
+
+  // Rastro do motor
+  if (Math.random() < 0.7) {
+    criarParticulas(foguete.x, foguete.y + foguete.raio, '#ffb037', 1, 60);
+  }
+
+  nascerCoisas(dt);
+
+  // ---- Asteroides ----
+  for (let i = asteroides.length - 1; i >= 0; i--) {
+    const a = asteroides[i];
+    a.y += a.vy * dt;
+    a.x += a.vx * dt;
+    a.angulo += a.giro * dt;
+
+    // Quicar nas laterais
+    if (a.x < a.raio)     { a.x = a.raio;     a.vx *= -1; }
+    if (a.x > L - a.raio) { a.x = L - a.raio; a.vx *= -1; }
+
+    // Saiu por baixo
+    if (a.y - a.raio > A) { asteroides.splice(i, 1); continue; }
+
+    // Bateu no foguete?
+    if (tempo > invencivelAte && colidiu(foguete, a)) {
+      asteroides.splice(i, 1);
+      vidas--;
+      invencivelAte = tempo + 1.6;   // um tempinho piscando, sem tomar dano
+      criarParticulas(foguete.x, foguete.y, '#ff6b6b', 30, 300);
+      vibrar(120);
+      atualizarHud();
+      if (vidas <= 0) { terminarJogo(); return; }
+    }
+  }
+
+  // ---- Estrelas ----
+  for (let i = estrelas.length - 1; i >= 0; i--) {
+    const e = estrelas[i];
+    e.y += e.vy * dt;
+    e.angulo += dt * 2.2;
+    e.pulso += dt * 5;
+
+    if (e.y - e.raio > A) { estrelas.splice(i, 1); continue; }
+
+    if (colidiu(foguete, e)) {
+      estrelas.splice(i, 1);
+      pontos += 25;
+      criarParticulas(e.x, e.y, '#ffe066', 18, 200);
+      vibrar(30);
+      atualizarHud();
+    }
+  }
+
+  atualizarHud();
+}
+
+// Colisão de círculos: compara a distância entre os centros com a soma dos raios
+function colidiu(a, b) {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  return Math.hypot(dx, dy) < a.raio + b.raio * 0.85;
+}
+
+function vibrar(ms) {
+  if (navigator.vibrate) navigator.vibrate(ms);
+}
+
+// ---------------------------------------------------------------------
+// 7. DESENHAR
+// ---------------------------------------------------------------------
+function desenhar() {
+  // Céu com um degradê
+  const ceu = ctx.createLinearGradient(0, 0, 0, A);
+  ceu.addColorStop(0, '#0b0f3d');
+  ceu.addColorStop(0.6, '#07082a');
+  ceu.addColorStop(1, '#05061a');
+  ctx.fillStyle = ceu;
+  ctx.fillRect(0, 0, L, A);
+
+  // Estrelas do fundo
+  ctx.fillStyle = '#ffffff';
+  for (const e of fundoEstrelas) {
+    ctx.globalAlpha = 0.25 + (e.r / 1.6) * 0.6;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Partículas
+  for (const p of particulas) {
+    ctx.globalAlpha = Math.max(0, p.vida);
+    ctx.fillStyle = p.cor;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.raio * p.vida, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  if (estado === JOGANDO || estado === ACABOU) {
+    for (const e of estrelas)   desenharEstrela(e);
+    for (const a of asteroides) desenharAsteroide(a);
+    if (vidas > 0) desenharFoguete();
+  }
+}
+
+function desenharFoguete() {
+  // Pisca quando está invencível depois de tomar dano
+  const piscando = tempo < invencivelAte && Math.floor(tempo * 12) % 2 === 0;
+  if (piscando) return;
+
+  const f = foguete;
+  ctx.save();
+  ctx.translate(f.x, f.y);
+  ctx.rotate(-f.inclinacao);
+
+  // Chama do motor (tamanho varia para parecer viva)
+  const chama = 16 + Math.sin(tempo * 30) * 5;
+  const gradChama = ctx.createLinearGradient(0, 16, 0, 16 + chama);
+  gradChama.addColorStop(0, '#fff3b0');
+  gradChama.addColorStop(0.5, '#ffb037');
+  gradChama.addColorStop(1, 'rgba(255,80,0,0)');
+  ctx.fillStyle = gradChama;
+  ctx.beginPath();
+  ctx.moveTo(-7, 14);
+  ctx.lineTo(7, 14);
+  ctx.lineTo(0, 16 + chama);
+  ctx.closePath();
+  ctx.fill();
+
+  // Asas
+  ctx.fillStyle = '#ff6b6b';
+  ctx.beginPath();
+  ctx.moveTo(-8, 4);  ctx.lineTo(-17, 18); ctx.lineTo(-8, 15); ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(8, 4);   ctx.lineTo(17, 18);  ctx.lineTo(8, 15);  ctx.closePath(); ctx.fill();
+
+  // Corpo
+  const corpo = ctx.createLinearGradient(-9, 0, 9, 0);
+  corpo.addColorStop(0, '#c9d4e8');
+  corpo.addColorStop(0.45, '#ffffff');
+  corpo.addColorStop(1, '#9aa8c4');
+  ctx.fillStyle = corpo;
+  ctx.beginPath();
+  ctx.moveTo(0, -20);
+  ctx.quadraticCurveTo(9, -6, 9, 15);
+  ctx.lineTo(-9, 15);
+  ctx.quadraticCurveTo(-9, -6, 0, -20);
+  ctx.closePath();
+  ctx.fill();
+
+  // Janelinha
+  ctx.fillStyle = '#4de3ff';
+  ctx.beginPath();
+  ctx.arc(0, -4, 4.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#2b3a5c';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function desenharAsteroide(a) {
+  ctx.save();
+  ctx.translate(a.x, a.y);
+  ctx.rotate(a.angulo);
+
+  ctx.fillStyle = '#7a6a5f';
+  ctx.strokeStyle = '#4a3f38';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i = 0; i < a.dentes.length; i++) {
+    const ang = (i / a.dentes.length) * Math.PI * 2;
+    const r = a.raio * a.dentes[i];
+    const x = Math.cos(ang) * r;
+    const y = Math.sin(ang) * r;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Crateras
+  ctx.fillStyle = '#5f5249';
+  ctx.beginPath(); ctx.arc(-a.raio * 0.25, -a.raio * 0.2, a.raio * 0.22, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc( a.raio * 0.3,   a.raio * 0.25, a.raio * 0.15, 0, Math.PI * 2); ctx.fill();
+
+  ctx.restore();
+}
+
+function desenharEstrela(e) {
+  const escala = 1 + Math.sin(e.pulso) * 0.12;
+  ctx.save();
+  ctx.translate(e.x, e.y);
+  ctx.rotate(e.angulo);
+  ctx.scale(escala, escala);
+
+  // Brilho ao redor
+  const brilho = ctx.createRadialGradient(0, 0, 0, 0, 0, e.raio * 2.2);
+  brilho.addColorStop(0, 'rgba(255,224,102,0.5)');
+  brilho.addColorStop(1, 'rgba(255,224,102,0)');
+  ctx.fillStyle = brilho;
+  ctx.beginPath(); ctx.arc(0, 0, e.raio * 2.2, 0, Math.PI * 2); ctx.fill();
+
+  // A estrela de 5 pontas
+  ctx.fillStyle = '#ffe066';
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const ang = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    const r = i % 2 === 0 ? e.raio : e.raio * 0.45;
+    const x = Math.cos(ang) * r;
+    const y = Math.sin(ang) * r;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------
+// 8. MARCADOR (HUD) E FIM DE JOGO
+// ---------------------------------------------------------------------
+const elPontos  = document.getElementById('pontos');
+const elRecorde = document.getElementById('recorde');
+const elVidas   = document.getElementById('vidas');
+
+function atualizarHud() {
+  elPontos.textContent  = Math.floor(pontos);
+  elRecorde.textContent = Math.floor(recorde);
+  elVidas.textContent   = '♥'.repeat(Math.max(0, vidas)) || '–';
+}
+
+function terminarJogo() {
+  estado = ACABOU;
+  criarParticulas(foguete.x, foguete.y, '#ffb037', 45, 380);
+  vibrar([80, 60, 160]);
+
+  const total = Math.floor(pontos);
+  let mensagem;
+
+  if (total > recorde) {
+    recorde = total;
+    localStorage.setItem('recordeFoguete', String(recorde));
+    mensagem = '🏆 NOVO RECORDE! Você se superou!';
+  } else if (total > recorde * 0.8) {
+    mensagem = 'Chegou pertinho do recorde! Tenta de novo.';
+  } else {
+    mensagem = 'Dica: fique no meio da tela para ter para onde fugir.';
+  }
+
+  document.getElementById('pontuacaoFinal').textContent = total + ' pontos';
+  document.getElementById('mensagemFinal').textContent  = mensagem;
+  document.getElementById('telaFim').classList.remove('escondido');
+  atualizarHud();
+}
+
+// ---------------------------------------------------------------------
+// 9. CONTROLES (dedo no celular, mouse no computador)
+// ---------------------------------------------------------------------
+function posicaoDoToque(evento) {
+  const r = tela.getBoundingClientRect();
+  const ponto = evento.touches ? evento.touches[0] : evento;
+  return { x: ponto.clientX - r.left, y: ponto.clientY - r.top };
+}
+
+function moverPara(evento) {
+  if (estado !== JOGANDO) return;
+  evento.preventDefault();
+  const p = posicaoDoToque(evento);
+  alvoX = p.x;
+  // O foguete fica um pouco acima do dedo, para o dedo não tapar ele
+  alvoY = p.y - 55;
+}
+
+tela.addEventListener('touchstart', moverPara, { passive: false });
+tela.addEventListener('touchmove',  moverPara, { passive: false });
+tela.addEventListener('mousedown',  moverPara);
+tela.addEventListener('mousemove', (e) => { if (e.buttons) moverPara(e); });
+
+// Botões
+document.getElementById('botaoJogar').addEventListener('click', () => {
+  document.getElementById('telaInicio').classList.add('escondido');
+  iniciarJogo();
+});
+
+document.getElementById('botaoReiniciar').addEventListener('click', () => {
+  document.getElementById('telaFim').classList.add('escondido');
+  iniciarJogo();
+});
+
+// ---------------------------------------------------------------------
+// 10. O LOOP PRINCIPAL
+//     requestAnimationFrame chama nossa função a cada quadro da tela
+// ---------------------------------------------------------------------
+let ultimoInstante = performance.now();
+
+function loop(agora) {
+  // dt em segundos, limitado para o jogo não "pular" se travar um pouco
+  let dt = (agora - ultimoInstante) / 1000;
+  ultimoInstante = agora;
+  if (dt > 0.05) dt = 0.05;
+
+  atualizar(dt);
+  desenhar();
+  requestAnimationFrame(loop);
+}
+
+// Preparar o fundo antes de começar, para a tela inicial já ter estrelas
+iniciarJogo();
+estado = ESPERANDO;
+atualizarHud();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
