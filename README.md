@@ -2,7 +2,9 @@
 
 Meu primeiro jogo! Feito com HTML, CSS e JavaScript.
 
-**👉 [JOGAR AGORA](https://vsbatista.github.io/foguete-esquiva/)**
+**👉 [JOGAR AGORA](https://raw.githack.com/vsbatista/foguete-esquiva/main/index.html)**
+
+(link oficial, depois que o GitHub Pages estiver ligado: https://vsbatista.github.io/foguete-esquiva/)
 
 ## Como jogar
 
